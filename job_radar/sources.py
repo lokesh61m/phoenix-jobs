@@ -1103,8 +1103,116 @@ def oracle(
     )
 
 
+def himalayas() -> list[Job]:
+    """Search fresh US-eligible remote roles across employers."""
+    jobs: dict[str, Job] = {}
+    queries = ("software engineer", "backend engineer", "full stack engineer", "machine learning engineer", "AI engineer", "platform engineer", "data engineer")
+    for query in queries:
+        for page in (1, 2):
+            params = urllib.parse.urlencode({"q": query, "country": "US", "exclude_worldwide": "true", "sort": "recent", "page": page})
+            payload = get_json(f"https://himalayas.app/jobs/api/search?{params}")
+            items = payload.get("jobs", []) if isinstance(payload, dict) else []
+            for item in items:
+                restrictions = [str(value).lower() for value in item.get("locationRestrictions") or []]
+                if not any(value in {"united states", "united states of america", "us", "usa"} for value in restrictions):
+                    continue
+                source_url = str(item.get("guid") or "")
+                if not source_url.startswith("https://himalayas.app/"):
+                    continue
+                apply_url = str(item.get("applicationLink") or source_url)
+                job = Job(
+                    company=str(item.get("companyName") or "").strip(),
+                    source_type="himalayas",
+                    source_id=source_url,
+                    title=str(item.get("title") or "").strip(),
+                    location="Remote - United States",
+                    url=source_url,
+                    apply_url=apply_url,
+                    description=strip_html(item.get("description") or item.get("excerpt") or ""),
+                    published_at=parse_date(item.get("pubDate")),
+                )
+                if job.company and job.published_at:
+                    jobs[source_url] = job
+            if len(items) < 20:
+                break
+    return list(jobs.values())
+
+
+def jobicy() -> list[Job]:
+    jobs: dict[str, Job] = {}
+    cursor = ""
+    for page in range(3):
+        params = {"count": "100", "geo": "usa", "industry": "engineering,data-science", "order": "newest"}
+        if cursor:
+            params["cursor"] = cursor
+        payload = get_json("https://jobicy.com/api/jobs?" + urllib.parse.urlencode(params))
+        if not isinstance(payload, dict):
+            raise SourceError("Jobicy response was not an object")
+        items = payload.get("jobs") or []
+        for item in items:
+            source_url = str(item.get("url") or "")
+            if not source_url.startswith("https://jobicy.com/"):
+                continue
+            job = Job(
+                company=str(item.get("companyName") or "").strip(),
+                source_type="jobicy",
+                source_id=str(item.get("id") or source_url),
+                title=str(item.get("jobTitle") or "").strip(),
+                location="Remote - United States",
+                url=source_url,
+                apply_url=source_url,
+                description=strip_html(item.get("jobDescription") or item.get("jobExcerpt") or ""),
+                published_at=parse_date(item.get("pubDate")),
+            )
+            if job.company and job.published_at:
+                jobs[job.source_id] = job
+        cursor = str(payload.get("nextCursor") or "")
+        if not cursor or not payload.get("hasMore") or not items:
+            break
+        # Jobicy asks clients to pace pagination requests.
+        if page < 2:
+            time.sleep(1)
+    return list(jobs.values())
+
+
+def remoteok() -> list[Job]:
+    payload = get_json("https://remoteok.com/api")
+    if not isinstance(payload, list):
+        raise SourceError("Remote OK response was not a list")
+    jobs: list[Job] = []
+    for item in payload:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        location = str(item.get("location") or "").lower().strip()
+        if location not in {"us only", "usa only", "united states", "usa", "us", "remote - us", "remote - usa"}:
+            continue
+        source_url = str(item.get("url") or "")
+        if not source_url.lower().startswith("https://remoteok.com/"):
+            continue
+        job = Job(
+            company=str(item.get("company") or "").strip(),
+            source_type="remoteok",
+            source_id=str(item["id"]),
+            title=str(item.get("position") or "").strip(),
+            location="Remote - United States",
+            url=source_url,
+            apply_url=str(item.get("apply_url") or source_url),
+            description=strip_html(item.get("description") or ""),
+            published_at=parse_date(item.get("date") or item.get("epoch")),
+        )
+        if job.company and job.published_at:
+            jobs.append(job)
+    return jobs
+
+
 def fetch_source(entry: dict[str, str]) -> list[Job]:
     source_type = entry["type"].lower()
+    if source_type == "himalayas":
+        return himalayas()
+    if source_type == "jobicy":
+        return jobicy()
+    if source_type == "remoteok":
+        return remoteok()
     if source_type == "greenhouse":
         return greenhouse(entry["company"], entry["board"])
     if source_type == "lever":

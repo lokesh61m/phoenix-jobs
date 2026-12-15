@@ -154,7 +154,8 @@ def passes(job: Job, max_required_years: float = MAX_REQUIRED_YEARS) -> bool:
         and job.url
         and job.categories
         and not any(term in title for term in obvious_mismatch)
-        and not re.search(r"\b(?:senior|manager)\b", title)
+        and not re.search(r"\b(?:senior|manager|lead|leader|head)\b", title)
+        and not re.search(r"\b(?:engineer|developer|sde)\s*(?:iii|iv|v|[3-9])\b", title)
         and is_us_role(job)
         and passes_experience(job, max_required_years=max_required_years)
     )

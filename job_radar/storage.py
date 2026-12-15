@@ -28,12 +28,6 @@ def make_fingerprint(job: Job) -> str:
     return hashlib.sha256(stable.encode("utf-8")).hexdigest()
 
 
-def tsenta_source_key(job: Job) -> str:
-    if job.source_type and job.source_id:
-        return f"{compact(job.company)}|{job.source_type}|{job.source_id}"
-    return f"fingerprint|{job.fingerprint}"
-
-
 class Store:
     def __init__(self, path: str) -> None:
         self.connection = sqlite3.connect(path)
@@ -62,11 +56,22 @@ class Store:
         self.connection.execute("CREATE INDEX IF NOT EXISTS jobs_lookup ON jobs(company, title, location)")
         self.connection.execute("CREATE INDEX IF NOT EXISTS jobs_source_lookup ON jobs(company, source_type, source_id)")
         self.connection.execute(
-            """CREATE TABLE IF NOT EXISTS tsenta_notifications (
-                fingerprint TEXT PRIMARY KEY,
-                source_key TEXT NOT NULL UNIQUE,
-                sent_at TEXT NOT NULL
-            )"""
+            "CREATE TABLE IF NOT EXISTS source_fetches (source_key TEXT PRIMARY KEY, fetched_at TEXT NOT NULL)"
+        )
+        self.connection.commit()
+
+    def source_due(self, source_key: str, now: datetime, interval_minutes: int) -> bool:
+        if interval_minutes <= 0:
+            return True
+        row = self.connection.execute(
+            "SELECT fetched_at FROM source_fetches WHERE source_key = ?", (source_key,)
+        ).fetchone()
+        return row is None or (now - (parse_iso(row["fetched_at"]) or now)).total_seconds() >= interval_minutes * 60
+
+    def mark_source_fetched(self, source_key: str, at: datetime) -> None:
+        self.connection.execute(
+            "INSERT INTO source_fetches(source_key, fetched_at) VALUES (?, ?) ON CONFLICT(source_key) DO UPDATE SET fetched_at = excluded.fetched_at",
+            (source_key, iso(at)),
         )
         self.connection.commit()
 
@@ -88,23 +93,6 @@ class Store:
             for row in rows
         ]
 
-    def tsenta_notified(self, job: Job) -> bool:
-        return self.connection.execute(
-            "SELECT 1 FROM tsenta_notifications WHERE fingerprint = ? OR source_key = ?",
-            (job.fingerprint, tsenta_source_key(job)),
-        ).fetchone() is not None
-
-    def mark_tsenta_notified(self, job: Job, at: datetime) -> bool:
-        try:
-            self.connection.execute(
-                "INSERT INTO tsenta_notifications(fingerprint, source_key, sent_at) VALUES (?, ?, ?)",
-                (job.fingerprint, tsenta_source_key(job), iso(at)),
-            )
-            self.connection.commit()
-            return True
-        except sqlite3.IntegrityError:
-            return False
-
     def upsert(self, job: Job) -> tuple[Job, bool]:
         job.fingerprint = make_fingerprint(job)
         current = self.connection.execute("SELECT * FROM jobs WHERE fingerprint = ?", (job.fingerprint,)).fetchone()
@@ -117,6 +105,17 @@ class Store:
                 (job.company, job.source_type, job.source_id),
             ).fetchone()
         if current:
+            if job.source_type in {"himalayas", "jobicy", "remoteok"} and current["source_type"] not in {"himalayas", "jobicy", "remoteok"}:
+                self.connection.execute(
+                    "UPDATE jobs SET last_seen_at = ? WHERE fingerprint = ?", (iso(job.last_seen_at), current["fingerprint"])
+                )
+                self.connection.commit()
+                job.fingerprint = current["fingerprint"]
+                job.first_seen_at = parse_iso(current["first_seen_at"]) or job.first_seen_at
+                job.last_sent_at = parse_iso(current["last_sent_at"])
+                job.source_type, job.source_id = current["source_type"], current["source_id"]
+                job.url, job.apply_url = current["url"], current["apply_url"]
+                return job, False
             job.fingerprint = current["fingerprint"]
             self.connection.execute(
                 """
@@ -154,6 +153,17 @@ class Store:
             same_posting_day = published_day and candidate_day == published_day
             similar_body = new_body and old_body and SequenceMatcher(None, new_body, old_body).ratio() >= 0.92
             if same_posting_day or similar_body:
+                if job.source_type in {"himalayas", "jobicy", "remoteok"} and candidate["source_type"] not in {"himalayas", "jobicy", "remoteok"}:
+                    self.connection.execute(
+                        "UPDATE jobs SET last_seen_at = ? WHERE fingerprint = ?", (iso(job.last_seen_at), candidate["fingerprint"])
+                    )
+                    self.connection.commit()
+                    job.fingerprint = candidate["fingerprint"]
+                    job.first_seen_at = parse_iso(candidate["first_seen_at"]) or job.first_seen_at
+                    job.last_sent_at = parse_iso(candidate["last_sent_at"])
+                    job.source_type, job.source_id = candidate["source_type"], candidate["source_id"]
+                    job.url, job.apply_url = candidate["url"], candidate["apply_url"]
+                    return job, False
                 job.fingerprint = candidate["fingerprint"]
                 job.first_seen_at = parse_iso(candidate["first_seen_at"]) or job.first_seen_at
                 job.last_sent_at = parse_iso(candidate["last_sent_at"])

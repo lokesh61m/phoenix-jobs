@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from job_radar import app
@@ -11,8 +11,11 @@ from job_radar.sources import (
     amd,
     ashby,
     goldman,
+    himalayas,
     jpmorgan,
+    jobicy,
     parse_date,
+    remoteok,
     search_page_count,
     workday_job_url,
 )
@@ -37,6 +40,9 @@ class FilteringTests(unittest.TestCase):
     def test_excludes_senior_and_manager_titles(self):
         self.assertFalse(passes(make_job(title="Senior Software Engineer")))
         self.assertFalse(passes(make_job(title="Software Engineering Manager")))
+        self.assertFalse(passes(make_job(title="Lead Software Engineer")))
+        self.assertFalse(passes(make_job(title="Software Engineer III")))
+        self.assertTrue(passes(make_job(title="Software Engineer II")))
 
     def test_accepts_up_to_three_and_a_half_years(self):
         self.assertTrue(passes(make_job(description="Requires 3.5+ years of experience.")))
@@ -63,6 +69,25 @@ class FilteringTests(unittest.TestCase):
 
 
 class SourceUrlTests(unittest.TestCase):
+    def test_himalayas_accepts_only_explicit_us_and_keeps_source_attribution(self):
+        item = {"companyName": "NewCo", "title": "Software Engineer", "guid": "https://himalayas.app/companies/newco/jobs/software-engineer", "applicationLink": "https://newco.example/apply", "locationRestrictions": ["United States"], "pubDate": 1797000000, "description": "Build services."}
+        other = {**item, "guid": "https://himalayas.app/companies/newco/jobs/worldwide", "locationRestrictions": ["Worldwide"]}
+        with patch("job_radar.sources.get_json", return_value={"jobs": [item, other]}):
+            jobs = himalayas()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].apply_url, "https://newco.example/apply")
+        self.assertIn("Source:", format_job(jobs[0]))
+
+    def test_jobicy_and_remoteok_normalize_us_remote(self):
+        with patch("job_radar.sources.get_json", return_value={"jobs": [{"id": 42, "url": "https://jobicy.com/jobs/42", "companyName": "NewCo", "jobTitle": "ML Engineer", "jobDescription": "Build ML systems", "pubDate": "2026-12-15T10:00:00Z"}]}):
+            jobs = jobicy()
+        self.assertEqual(jobs[0].location, "Remote - United States")
+        self.assertTrue(passes(jobs[0]))
+        with patch("job_radar.sources.get_json", return_value=[{"legal": "metadata"}, {"id": 1, "company": "NewCo", "position": "Software Engineer", "location": "US Only", "date": "2026-12-15T10:00:00Z", "url": "https://remoteok.com/remote-jobs/1"}, {"id": 2, "company": "NewCo", "position": "Software Engineer", "location": "Worldwide", "date": "2026-12-15T10:00:00Z", "url": "https://remoteok.com/remote-jobs/2"}]):
+            jobs = remoteok()
+        self.assertEqual(len(jobs), 1)
+        self.assertTrue(passes(jobs[0]))
+
     def test_search_page_count_uses_api_total(self):
         payload = {"data": {"count": 474}}
         self.assertEqual(search_page_count(payload, configured_pages=3), 48)
@@ -218,6 +243,37 @@ class SourceUrlTests(unittest.TestCase):
 
 
 class NotificationDeduplicationTests(unittest.TestCase):
+    def test_cross_company_feed_is_paced_across_runs(self):
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(os.path.join(directory, "jobs.sqlite3"))
+            self.assertTrue(store.source_due("himalayas:Himalayas", now, 60))
+            store.mark_source_fetched("himalayas:Himalayas", now)
+            self.assertFalse(store.source_due("himalayas:Himalayas", now + timedelta(minutes=30), 60))
+            self.assertTrue(store.source_due("himalayas:Himalayas", now + timedelta(minutes=60), 60))
+
+    def test_career_link_wins_over_aggregator_duplicate(self):
+        posted = datetime.now(timezone.utc)
+        direct = make_job(source_id="direct", description="Build backend services.")
+        direct.published_at = posted
+        direct.location = "Remote - United States"
+        direct.source_type = "greenhouse"
+        aggregator = make_job(source_id="aggregator", description="Build backend services and APIs.")
+        aggregator.published_at = posted
+        aggregator.location = "Remote - United States"
+        aggregator.source_type = "jobicy"
+        aggregator.url = "https://jobicy.com/jobs/aggregator"
+        aggregator.apply_url = aggregator.url
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(os.path.join(directory, "jobs.sqlite3"))
+            saved, _ = store.upsert(direct)
+            store.mark_sent([saved], posted)
+            merged, is_new = store.upsert(aggregator)
+            self.assertFalse(is_new)
+            self.assertEqual(merged.url, direct.url)
+            self.assertEqual(merged.source_type, "greenhouse")
+            self.assertIsNotNone(merged.last_sent_at)
+
     def test_same_posting_from_two_requisition_ids_is_sent_once(self):
         first = make_job(source_id="req-1")
         second = make_job(source_id="req-2")

@@ -77,13 +77,17 @@ def format_job(job: Job) -> str:
     # AMD's application endpoint opens an iCIMS login/application flow. Show
     # the public AMD job description first so the role can be reviewed before
     # applying.
+    aggregator = job.source_type in {"himalayas", "jobicy", "remoteok"}
     target_url = job.url if job.source_type == "amd" else (job.apply_url or job.url)
-    link_label = "View job" if job.source_type == "amd" else "Apply directly"
-    return (
+    link_label = "View job" if job.source_type == "amd" or aggregator else "Apply directly"
+    message = (
         f"<b>{html.escape(job.title)}</b> — {html.escape(job.company)}\n"
         f"{location} · {html.escape(categories)} · posted {published}\n"
         f"<a href=\"{html.escape(target_url, quote=True)}\">{link_label}</a>"
     )
+    if aggregator:
+        message += f" · Source: <a href=\"{html.escape(job.url, quote=True)}\">{html.escape({'himalayas': 'Himalayas', 'jobicy': 'Jobicy', 'remoteok': 'Remote OK'}[job.source_type])}</a>"
+    return message
 
 
 def send_jobs(token: str, chat_ids: list[str], jobs: list[Job], scanned_at: datetime) -> None:
