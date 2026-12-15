@@ -87,6 +87,7 @@ def sponsorship_status(description: str) -> str:
         r"\b(?:do|does|will|must)\s+not\s+require\s+(?:visa\s+|employer\s+)?sponsorship\b",
         r"\b(?:unable|not able)\s+to\s+(?:provide\s+)?(?:visa\s+)?sponsor(?:ship)?\b",
         r"\bwithout\s+(?:current\s+or\s+future\s+)?(?:visa\s+)?sponsorship\b",
+        r"\bwithout\s+(?:current\s+or\s+future\s+)?(?:the\s+)?need\s+for\s+(?:visa\s+|employer\s+)?sponsorship\b",
     )
     if any(re.search(pattern, text) for pattern in negative):
         return "not available"

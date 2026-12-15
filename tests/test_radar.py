@@ -44,6 +44,7 @@ class FilteringTests(unittest.TestCase):
         self.assertEqual(sponsorship_status("Visa sponsorship is available for this role."), "confirmed in posting")
         self.assertEqual(sponsorship_status("We cannot provide visa sponsorship."), "not available")
         self.assertEqual(sponsorship_status("Must be authorized to work without employer sponsorship."), "not available")
+        self.assertEqual(sponsorship_status("Must work without current or future need for visa sponsorship."), "not available")
         self.assertEqual(sponsorship_status("This position is not eligible for visa sponsorship."), "not available")
         self.assertEqual(sponsorship_status("Build systems with Python."), "unverified")
         self.assertFalse(passes(make_job(description="Requires 2 years. We will not sponsor visas.")))
