@@ -9,11 +9,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import companies_path, db_path, env_int, setup_environment
-from .filtering import passes
+from .filtering import categories_for, is_us_role, passes
 from .models import Job
-from .sources import SourceError, fetch_source
-from .storage import Store
-from .telegram import TelegramError, resolve_chat_ids, send_jobs
+from .sources import fetch_source, official_board_from_url
+from .storage import AGGREGATE_SOURCES, Store, compact
+from .telegram import TelegramError, resolve_chat_ids, send_company_activity, send_jobs
 
 
 def load_companies(path: Path) -> list[dict[str, str]]:
@@ -28,17 +28,28 @@ def is_fresh(job: Job, cutoff: datetime) -> bool:
 def scan(dry_run: bool = False) -> int:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=env_int("LOOKBACK_HOURS", 24))
+    week_ago = now - timedelta(days=7)
     store = Store(str(db_path()))
-    pending_jobs: dict[str, Job] = {}
+    activity: dict[str, dict[str, Job]] = {}
     source_count = 0
     source_errors = 0
 
     entries = load_companies(companies_path())
+    fixed_boards = {(entry["type"], entry.get("board", "").lower()) for entry in entries}
+    entries.extend(
+        entry for entry in store.discovered_entries(now - timedelta(days=30))
+        if (entry["type"], entry["board"].lower()) not in fixed_boards
+    )
     due_entries = []
     for entry in entries:
         source_key = f"{entry['type']}:{entry['company']}"
         if store.source_due(source_key, now, int(entry.get("min_interval_minutes", 0))):
-            due_entries.append(entry)
+            ready = dict(entry)
+            if entry["type"] == "headcountlabs":
+                last_fetch = store.last_source_fetch(source_key)
+                if last_fetch:
+                    ready["_since"] = last_fetch.isoformat()
+            due_entries.append(ready)
     skipped = len(entries) - len(due_entries)
     workers = max(1, min(16, env_int("FETCH_WORKERS", 12)))
     with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -52,29 +63,50 @@ def scan(dry_run: bool = False) -> int:
             except Exception as exc:
                 source_errors += 1
                 print(f"[source error] {entry['company']} ({entry['type']}): {exc}")
+                store.mark_source_failed(f"{entry['type']}:{entry['company']}", now)
+                if entry.get("discovered"):
+                    store.record_discovered_error(entry)
                 continue
             for job in fetched:
-                if not is_fresh(job, cutoff) or not passes(job):
+                if job.effective_date and job.effective_date >= week_ago and not any(word in job.title.lower() for word in ("intern", "apprentice", "co-op", "co op", "student")) and categories_for(job) and is_us_role(job):
+                    activity.setdefault(compact(job.company), {})[f"{job.source_type}:{job.source_id}"] = job
+                if not is_fresh(job, cutoff):
                     continue
-                saved, _is_new = store.upsert(job)
-                # Keep failed notifications queued. A scan may discover the job
-                # successfully, then Telegram may be unavailable or unconfigured.
-                # It must be sent on the next successful scan instead of being lost.
-                if saved.last_sent_at is None:
-                    # A source can return the same posting more than once
-                    # under different requisition IDs or search queries. The
-                    # store merges those records, but we must also dedupe the
-                    # in-memory notification batch before sending it.
-                    pending_jobs[saved.fingerprint] = saved
+                if passes(job):
+                    store.upsert(job)
+                    if job.source_type in AGGREGATE_SOURCES:
+                        board = official_board_from_url(job.url, job.company) or official_board_from_url(job.apply_url, job.company)
+                        if board:
+                            store.register_discovered_source(board, now)
 
-    new_jobs = list(pending_jobs.values())
+    # Pending jobs remain in SQLite when Telegram is unavailable or one busy
+    # scan finds more than a safe single-batch limit. Drain them on later runs.
+    new_jobs = store.pending_jobs(cutoff, limit=100)
+    for job in new_jobs:
+        total, recent, first_seen = store.company_stats(job.company, week_ago)
+        if recent >= 3:
+            job.hiring_signal = f"Strong hiring activity · {recent} qualifying posts found in 7 days"
+        elif first_seen and first_seen >= cutoff and total == recent:
+            job.hiring_signal = "New company discovered · hiring now"
+        else:
+            job.hiring_signal = "Hiring now"
+    alerted_companies = {compact(job.company) for job in new_jobs}
+    company_alerts = []
+    for key, postings in activity.items():
+        job = max(postings.values(), key=lambda item: item.effective_date or week_ago)
+        if (len(postings) >= 2 or (job.effective_date and job.effective_date >= cutoff)) and key not in alerted_companies:
+            if not store.company_has_eligible_recent(job.company, cutoff) and not store.company_sent_recently(job.company, week_ago) and store.company_alert_due(job.company, now):
+                company_alerts.append(job)
     new_jobs.sort(key=lambda job: (job.company.lower(), job.title.lower()))
-    print(f"[scan] sources={source_count} skipped={skipped} errors={source_errors} new_jobs={len(new_jobs)}")
+    company_alerts.sort(key=lambda job: job.company.lower())
+    print(f"[scan] sources={source_count} skipped={skipped} errors={source_errors} new_jobs={len(new_jobs)} company_alerts={len(company_alerts)}")
     if dry_run:
         for job in new_jobs:
             print(f"- {job.company} | {job.title} | {job.location} | {job.apply_url}")
+        for job in company_alerts:
+            print(f"[company hiring] {job.company} | {job.title} | {job.url}")
         return len(new_jobs)
-    if not new_jobs:
+    if not new_jobs and not company_alerts:
         return 0
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -83,9 +115,14 @@ def scan(dry_run: bool = False) -> int:
         return len(new_jobs)
     try:
         chat_ids = resolve_chat_ids(token)
-        send_jobs(token, chat_ids, new_jobs, now)
-        store.mark_sent(new_jobs, now)
-        print(f"[notify] sent {len(new_jobs)} jobs to {len(chat_ids)} Telegram subscriber(s)")
+        if new_jobs:
+            send_jobs(token, chat_ids, new_jobs, now)
+            store.mark_sent(new_jobs, now)
+            print(f"[notify] sent {len(new_jobs)} jobs to {len(chat_ids)} Telegram subscriber(s)")
+        if company_alerts:
+            send_company_activity(token, chat_ids, company_alerts)
+            store.mark_company_alerted([job.company for job in company_alerts], now)
+            print(f"[notify] sent {len(company_alerts)} company hiring signals to {len(chat_ids)} Telegram subscriber(s)")
     except (TelegramError, OSError) as exc:
         print(f"[notify error] {exc}")
     return len(new_jobs)

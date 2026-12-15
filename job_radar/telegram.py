@@ -4,11 +4,13 @@ import html
 import json
 import os
 import ssl
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime
 
 from .models import Job
+from .filtering import sponsorship_status
 
 
 class TelegramError(RuntimeError):
@@ -74,19 +76,22 @@ def format_job(job: Job) -> str:
     published = job.published_at.strftime("%Y-%m-%d") if job.published_at else "date not provided"
     location = html.escape(job.location or "US")
     categories = ", ".join(job.categories)
-    # AMD's application endpoint opens an iCIMS login/application flow. Show
-    # the public AMD job description first so the role can be reviewed before
-    # applying.
-    aggregator = job.source_type in {"himalayas", "jobicy", "remoteok"}
-    target_url = job.url if job.source_type == "amd" else (job.apply_url or job.url)
-    link_label = "View job" if job.source_type == "amd" or aggregator else "Apply directly"
+    # The public job page lets the recipient read the full description first.
+    aggregator = job.source_type in {"himalayas", "jobicy", "remoteok", "headcountlabs"}
+    target_url = job.url
+    link_label = "View job"
+    sponsor = sponsorship_status(job.description)
+    signal = f"\n{html.escape(job.hiring_signal)}" if job.hiring_signal else ""
     message = (
         f"<b>{html.escape(job.title)}</b> — {html.escape(job.company)}\n"
         f"{location} · {html.escape(categories)} · posted {published}\n"
+        f"Sponsorship: {html.escape(sponsor)}{signal}\n"
         f"<a href=\"{html.escape(target_url, quote=True)}\">{link_label}</a>"
     )
     if aggregator:
-        message += f" · Source: <a href=\"{html.escape(job.url, quote=True)}\">{html.escape({'himalayas': 'Himalayas', 'jobicy': 'Jobicy', 'remoteok': 'Remote OK'}[job.source_type])}</a>"
+        source_label = {"himalayas": "Himalayas", "jobicy": "Jobicy", "remoteok": "Remote OK", "headcountlabs": "Headcount Labs"}[job.source_type]
+        source_url = "https://headcountlabs.com/" if job.source_type == "headcountlabs" else job.url
+        message += f" · Source: <a href=\"{html.escape(source_url, quote=True)}\">{html.escape(source_label)}</a>"
     return message
 
 
@@ -106,5 +111,34 @@ def send_jobs(token: str, chat_ids: list[str], jobs: list[Job], scanned_at: date
     if current.strip():
         chunks.append(current)
     for chat_id in chat_ids:
-        for chunk in chunks:
+        for index, chunk in enumerate(chunks):
             call(token, "sendMessage", {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+            if index + 1 < len(chunks):
+                time.sleep(1.1)
+
+
+def send_company_activity(token: str, chat_ids: list[str], jobs: list[Job]) -> None:
+    """One evidence-linked note per company when no job passes the user's filters."""
+    if not jobs:
+        return
+    chunks: list[str] = []
+    current = "<b>US companies hiring in software/AI/data</b> · no matching job found in this scan\n\n"
+    for job in jobs:
+        posted = job.published_at.strftime("%Y-%m-%d") if job.published_at else "date not provided"
+        block = (
+            f"<b>{html.escape(job.company)}</b> · recent {html.escape(job.title)} opening\n"
+            f"{html.escape(job.location)} · posted {posted} · sponsorship: {html.escape(sponsorship_status(job.description))}\n"
+            f"<a href=\"{html.escape(job.url, quote=True)}\">View hiring evidence</a>\n\n"
+        )
+        if len(current) + len(block) > 3800:
+            chunks.append(current)
+            current = block
+        else:
+            current += block
+    if current.strip():
+        chunks.append(current)
+    for chat_id in chat_ids:
+        for index, chunk in enumerate(chunks):
+            call(token, "sendMessage", {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+            if index + 1 < len(chunks):
+                time.sleep(1.1)

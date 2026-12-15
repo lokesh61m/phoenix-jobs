@@ -5,15 +5,18 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from job_radar import app
-from job_radar.filtering import passes
+from job_radar.filtering import passes, relevant_title, sponsorship_status
+from job_radar.headcount import fetch_headcount
 from job_radar.models import Job
 from job_radar.sources import (
     amd,
     ashby,
     goldman,
+    greenhouse,
     himalayas,
     jpmorgan,
     jobicy,
+    official_board_from_url,
     parse_date,
     remoteok,
     search_page_count,
@@ -37,11 +40,32 @@ def make_job(title="Software Engineer", description="Build backend services.", s
 
 
 class FilteringTests(unittest.TestCase):
+    def test_sponsorship_labels_and_explicit_exclusion(self):
+        self.assertEqual(sponsorship_status("Visa sponsorship is available for this role."), "confirmed in posting")
+        self.assertEqual(sponsorship_status("We cannot provide visa sponsorship."), "not available")
+        self.assertEqual(sponsorship_status("Must be authorized to work without employer sponsorship."), "not available")
+        self.assertEqual(sponsorship_status("This position is not eligible for visa sponsorship."), "not available")
+        self.assertEqual(sponsorship_status("Build systems with Python."), "unverified")
+        self.assertFalse(passes(make_job(description="Requires 2 years. We will not sponsor visas.")))
+        self.assertTrue(passes(make_job(description="Requires 2 years. Visa sponsorship is available.")))
+
+    def test_data_science_is_in_scope(self):
+        self.assertTrue(passes(make_job(title="Data Scientist I", description="Build ML models with 2 years experience.")))
+        self.assertFalse(passes(make_job(title="Cancer Data Analyst", description="Maintain patient cancer registry records.")))
+        self.assertTrue(passes(make_job(title="Data Analyst, BI", description="Build SQL dashboards with 2 years of experience.")))
+        self.assertFalse(relevant_title("Summer 2027 Software Engineering Intern"))
+        ambiguous = make_job(title="Member of Technical Staff, Robotics", description="Build robots with Python.")
+        ambiguous.department = "Software Engineering"
+        self.assertFalse(passes(ambiguous))
+        self.assertFalse(passes(make_job(title="Application Engineer (FAE/AE)", description="Build Python tools.")))
+
     def test_excludes_senior_and_manager_titles(self):
         self.assertFalse(passes(make_job(title="Senior Software Engineer")))
         self.assertFalse(passes(make_job(title="Software Engineering Manager")))
         self.assertFalse(passes(make_job(title="Lead Software Engineer")))
         self.assertFalse(passes(make_job(title="Software Engineer III")))
+        self.assertFalse(passes(make_job(title="Software Engineer L3")))
+        self.assertFalse(passes(make_job(title="SWE 3")))
         self.assertTrue(passes(make_job(title="Software Engineer II")))
 
     def test_accepts_up_to_three_and_a_half_years(self):
@@ -51,6 +75,7 @@ class FilteringTests(unittest.TestCase):
     def test_rejects_more_than_three_and_a_half_years(self):
         self.assertFalse(passes(make_job(description="Requires 4 years of experience.")))
         self.assertFalse(passes(make_job(description="Requires 3-5 years of experience.")))
+        self.assertFalse(passes(make_job(description="Requires five years of experience.")))
 
     def test_allows_higher_preferred_experience(self):
         self.assertTrue(passes(make_job(description="5+ years preferred; 3 years required.")))
@@ -69,6 +94,30 @@ class FilteringTests(unittest.TestCase):
 
 
 class SourceUrlTests(unittest.TestCase):
+    def test_discovered_job_links_resolve_to_official_boards(self):
+        board = official_board_from_url("https://jobs.ashbyhq.com/Clera/7f9b5b4f-c78f-4309-a9b7-1fef97abab3a", "Clera")
+        self.assertEqual((board["type"], board["board"]), ("ashby", "Clera"))
+        self.assertEqual(official_board_from_url("https://boards.greenhouse.io/cloudflare/jobs/123?gh_jid=123", "Cloudflare")["board"], "cloudflare")
+        self.assertIsNone(official_board_from_url("https://boards.greenhouse.io.evil.example/cloudflare/jobs/123", "Cloudflare"))
+
+    def test_greenhouse_uses_office_location_when_label_is_hybrid(self):
+        payload = {"jobs": [{"id": 123, "title": "Software Engineer", "location": {"name": "Hybrid"}, "offices": [{"name": "Austin", "location": "Austin, TX, United States"}], "absolute_url": "https://boards.greenhouse.io/cloudflare/jobs/123", "first_published": "2026-12-15T10:00:00Z", "content": "Requires 2 years."}]}
+        with patch("job_radar.sources.get_json", return_value=payload):
+            job = greenhouse("Cloudflare", "cloudflare")[0]
+        self.assertIn("Austin, TX", job.location)
+        self.assertTrue(passes(job))
+
+    def test_headcount_uses_original_career_url_and_full_description(self):
+        preview = {"job_id": "job-1", "job_ad": {"title": "Software Engineer"}, "locations": ["Denver, US-CO, US"], "posted_at": "2026-12-15T10:00:00Z"}
+        detail = {"data": {"job_id": "job-1", "job_ad": {"title": "Software Engineer", "employer": "New Startup", "description": "Requires 2 years. Visa sponsorship is available."}, "locations": ["Denver, US-CO, US"], "posting_url": "https://jobs.ashbyhq.com/new-startup/job-1", "posted_at": "2026-12-15T10:00:00Z", "currentness": "current", "stale": False}}
+        now = datetime(2026, 12, 15, 11, tzinfo=timezone.utc)
+        with patch("job_radar.headcount.mcp_request", return_value=({"result": {}}, "session")), patch("job_radar.headcount.search_window", side_effect=[[preview], [], []]), patch("job_radar.headcount.tool_call", return_value=detail):
+            jobs = fetch_headcount(now=now)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].company, "New Startup")
+        self.assertEqual(jobs[0].url, "https://jobs.ashbyhq.com/new-startup/job-1")
+        self.assertTrue(passes(jobs[0]))
+
     def test_himalayas_accepts_only_explicit_us_and_keeps_source_attribution(self):
         item = {"companyName": "NewCo", "title": "Software Engineer", "guid": "https://himalayas.app/companies/newco/jobs/software-engineer", "applicationLink": "https://newco.example/apply", "locationRestrictions": ["United States"], "pubDate": 1797000000, "description": "Build services."}
         other = {**item, "guid": "https://himalayas.app/companies/newco/jobs/worldwide", "locationRestrictions": ["Worldwide"]}
@@ -113,6 +162,7 @@ class SourceUrlTests(unittest.TestCase):
         self.assertEqual(job.source_id, "job-123")
         self.assertEqual(job.url, "https://jobs.ashbyhq.com/example/job-123")
         self.assertEqual(job.apply_url, "https://jobs.ashbyhq.com/example/job-123/application")
+        self.assertIn('href="https://jobs.ashbyhq.com/example/job-123"', format_job(job))
 
     def test_amd_uses_public_job_page_for_telegram_link(self):
         payload = {
@@ -243,6 +293,73 @@ class SourceUrlTests(unittest.TestCase):
 
 
 class NotificationDeduplicationTests(unittest.TestCase):
+    def test_same_career_url_with_different_employer_labels_is_not_new(self):
+        direct = make_job(source_id="career-123", description="Build backend systems.")
+        direct.company = "Cloudflare"
+        direct.url = "https://job-boards.greenhouse.io/cloudflare/jobs/123"
+        direct.apply_url = direct.url
+        direct.source_type = "greenhouse"
+        indexed = make_job(source_id="index-123", description="Build services for the Internet.")
+        indexed.company = "Cloudflare Inc."
+        indexed.url = direct.url + "?utm_source=index"
+        indexed.apply_url = indexed.url
+        indexed.source_type = "headcountlabs"
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(os.path.join(directory, "jobs.sqlite3"))
+            saved, _ = store.upsert(direct)
+            store.mark_sent([saved], saved.first_seen_at)
+            merged, is_new = store.upsert(indexed)
+            self.assertFalse(is_new)
+            self.assertEqual(merged.url, direct.url)
+            self.assertIsNotNone(merged.last_sent_at)
+
+    def test_discovered_board_is_scanned_on_next_run(self):
+        job = Job(
+            company="Clera", source_type="headcountlabs", source_id="j1",
+            title="AI Engineer", location="San Francisco, CA, United States",
+            url="https://jobs.ashbyhq.com/Clera/j1", apply_url="https://jobs.ashbyhq.com/Clera/j1",
+            description="Build AI systems with 2 years of experience.",
+            published_at=datetime.now(timezone.utc),
+        )
+        fetched_types = []
+
+        def fetch(entry):
+            fetched_types.append(entry["type"])
+            return [job] if entry["type"] == "headcountlabs" else []
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"DB_PATH": os.path.join(directory, "jobs.sqlite3")}), patch.object(
+            app, "load_companies", return_value=[{"company": "Headcount Labs", "type": "headcountlabs", "min_interval_minutes": 30}]
+        ), patch.object(app, "fetch_source", side_effect=fetch):
+            app.scan(dry_run=True)
+            app.scan(dry_run=True)
+        self.assertEqual(fetched_types, ["headcountlabs", "ashby"])
+
+    def test_new_company_board_is_followed_and_bad_board_stops_after_three_errors(self):
+        now = datetime.now(timezone.utc)
+        board = official_board_from_url("https://jobs.ashbyhq.com/Clera/id", "Clera")
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(os.path.join(directory, "jobs.sqlite3"))
+            store.register_discovered_source(board, now)
+            self.assertEqual(store.discovered_entries(now - timedelta(days=30))[0]["company"], "Clera")
+            for _ in range(3):
+                store.record_discovered_error(board)
+            self.assertEqual(store.discovered_entries(now - timedelta(days=30)), [])
+
+    def test_company_hiring_signal_without_matching_job_is_sent_once(self):
+        fresh = datetime.now(timezone.utc) - timedelta(days=2)
+        first = make_job(title="Senior Software Engineer", source_id="senior-1")
+        second = make_job(title="Staff Software Engineer", source_id="staff-2")
+        first.published_at = second.published_at = fresh
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"DB_PATH": os.path.join(directory, "jobs.sqlite3"), "TELEGRAM_BOT_TOKEN": "test-token"}), patch.object(
+            app, "load_companies", return_value=[{"company": "Example", "type": "test"}]
+        ), patch.object(app, "fetch_source", return_value=[first, second]), patch.object(
+            app, "resolve_chat_ids", return_value=["123"]
+        ), patch.object(app, "send_company_activity") as send_company, patch.object(app, "send_jobs") as send_jobs:
+            app.scan()
+            app.scan()
+        self.assertEqual(send_company.call_count, 1)
+        send_jobs.assert_not_called()
+
     def test_cross_company_feed_is_paced_across_runs(self):
         now = datetime.now(timezone.utc)
         with tempfile.TemporaryDirectory() as directory:
@@ -251,6 +368,9 @@ class NotificationDeduplicationTests(unittest.TestCase):
             store.mark_source_fetched("himalayas:Himalayas", now)
             self.assertFalse(store.source_due("himalayas:Himalayas", now + timedelta(minutes=30), 60))
             self.assertTrue(store.source_due("himalayas:Himalayas", now + timedelta(minutes=60), 60))
+            store.mark_source_failed("himalayas:Himalayas", now + timedelta(minutes=60))
+            self.assertFalse(store.source_due("himalayas:Himalayas", now + timedelta(minutes=65), 60))
+            self.assertTrue(store.source_due("himalayas:Himalayas", now + timedelta(minutes=120), 60))
 
     def test_career_link_wins_over_aggregator_duplicate(self):
         posted = datetime.now(timezone.utc)

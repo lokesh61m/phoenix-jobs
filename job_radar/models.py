@@ -27,6 +27,7 @@ class Job:
     last_sent_at: datetime | None = None
     fingerprint: str = ""
     categories: list[str] = field(default_factory=list)
+    hiring_signal: str = ""
 
     @property
     def effective_date(self) -> datetime | None:

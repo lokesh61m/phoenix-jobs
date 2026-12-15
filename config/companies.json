@@ -78,6 +78,8 @@
   {"company": "Himalayas", "type": "himalayas", "min_interval_minutes": 60},
   {"company": "Jobicy", "type": "jobicy", "min_interval_minutes": 30},
   {"company": "Remote OK", "type": "remoteok", "min_interval_minutes": 30},
+  {"company": "Cloudflare", "type": "greenhouse", "board": "cloudflare"},
+  {"company": "Headcount Labs", "type": "headcountlabs", "min_interval_minutes": 30},
   {"company": "Meta", "type": "pending", "enabled": false, "disabled_reason": "official portal requires a dedicated session/API adapter"},
   {"company": "Uber", "type": "pending", "enabled": false, "disabled_reason": "official portal blocks automated public requests; dedicated adapter needed"},
   {"company": "ServiceNow", "type": "pending", "enabled": false, "disabled_reason": "official portal blocks automated public requests; dedicated adapter needed"},

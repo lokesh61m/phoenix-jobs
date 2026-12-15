@@ -192,6 +192,13 @@ def greenhouse(company: str, board: str) -> list[Job]:
     jobs: list[Job] = []
     for item in payload.get("jobs", []):
         location = (item.get("location") or {}).get("name", "")
+        # Some boards publish only "Hybrid" or "Distributed" here and put
+        # the actual city/country in the structured office list.
+        if location.strip().lower() in {"hybrid", "distributed", "in-office", "in office", "remote", ""}:
+            offices = [str(office.get("location") or office.get("name") or "").strip() for office in item.get("offices") or []]
+            offices = list(dict.fromkeys(value for value in offices if value))
+            if offices:
+                location = f"{location}; " + "; ".join(offices)
         jobs.append(
             Job(
                 company=company,
@@ -1205,8 +1212,32 @@ def remoteok() -> list[Job]:
     return jobs
 
 
+def official_board_from_url(url: str, company: str) -> dict[str, Any] | None:
+    """Promote a discovered ATS posting to a directly monitored career board."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https":
+        return None
+    host = (parsed.hostname or "").lower()
+    parts = [urllib.parse.unquote(value) for value in parsed.path.split("/") if value]
+    if len(parts) < 2 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", parts[0]):
+        return None
+    if host in {"boards.greenhouse.io", "job-boards.greenhouse.io"} and parts[1] == "jobs":
+        source_type = "greenhouse"
+    elif host == "jobs.ashbyhq.com":
+        source_type = "ashby"
+    elif host == "jobs.lever.co":
+        source_type = "lever"
+    else:
+        return None
+    return {"company": company, "type": source_type, "board": parts[0], "min_interval_minutes": 60, "discovered": True}
+
+
 def fetch_source(entry: dict[str, str]) -> list[Job]:
     source_type = entry["type"].lower()
+    if source_type == "headcountlabs":
+        from .headcount import fetch_headcount
+
+        return fetch_headcount(parse_date(entry.get("_since")))
     if source_type == "himalayas":
         return himalayas()
     if source_type == "jobicy":

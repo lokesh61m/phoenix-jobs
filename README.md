@@ -1,10 +1,10 @@
 # Software Job Radar
 
-A local monitor for fresh US software, ML, and AI jobs. It checks direct company career feeds and common ATS APIs, filters for US roles and postings asking for no more than 3.5 years of experience, deduplicates reposts, and sends grouped Telegram alerts.
+A monitor for fresh US software, ML, AI, and data jobs. It checks direct company career feeds and cross-company sources, filters for US roles and postings asking for no more than 3.5 years of experience, deduplicates reposts, and sends grouped Telegram alerts.
 
 ## Current behavior
 
-- The external cron-job.org scheduler refreshes every 5 minutes.
+- The external cron-job.org scheduler triggers every 5 minutes. GitHub queues overlapping scans, so completed scans can be less frequent.
 - Uses a 24-hour freshness window.
 - Prefers direct company career feeds, including Greenhouse, Lever, Ashby,
   SmartRecruiters, Amazon Jobs, Apple Jobs, Google Careers, Microsoft Careers,
@@ -12,10 +12,15 @@ A local monitor for fresh US software, ML, and AI jobs. It checks direct company
   Oracle career sites.
 - Accepts US locations and explicit US-remote roles; rejects ambiguous worldwide/remote listings.
 - Accepts roles whose maximum stated required experience is 3.5 years or less.
+- Keeps entry-level and unstated-experience roles. Explicit no-sponsorship postings are excluded; others are labeled `confirmed in posting` or `unverified` based on the job ad.
 - Excludes senior, manager, lead, staff, principal, director, architect, and explicit engineer/developer level III+ titles.
-- Adds US-eligible remote listings from Himalayas, Jobicy, and Remote OK, including employers outside the configured roster. These sources are checked every 30–60 minutes; career feeds continue on the five-minute schedule. Listings from these feeds link to and credit their source.
-- Stores first-seen state in SQLite so a role is not alerted twice, even when a URL changes.
-- Sends one compact Telegram batch per scan.
+- Adds US-eligible remote listings from Himalayas, Jobicy, and Remote OK. Headcount Labs' public search adds US onsite, hybrid, and remote employer postings from outside the configured roster, including startups. The cross-company sources are checked every 30–60 minutes; direct feeds are attempted on each scan. Listings link to the original employer posting when available and credit the discovery source.
+- Adds Cloudflare's public career feed. Greenhouse office locations are read when the top-level location is only `Hybrid`, `Distributed`, or similar.
+- When a qualifying cross-company listing links to a Greenhouse, Lever, or Ashby job, Phoenix adds that employer's board to its SQLite follow list and checks the direct board hourly. Discovered boards remain active for 30 days after a relevant discovery; three consecutive source errors suspend a board.
+- Tags matching jobs with `New company discovered`, `Hiring now`, or `Strong hiring activity` when at least three qualifying roles were posted in seven days. These are posting signals, not interview confirmations or a prediction of interview odds.
+- Sends a company hiring note once per seven days when a source finds recent US software/AI/data openings at an employer but no job passes the personal filters. One role posted in 24 hours or at least two in seven days is required. Each note links to a posting as evidence.
+- Stores first-seen state in SQLite so a role is not alerted twice, even when a URL changes. Telegram links open the job description page first.
+- Sends compact Telegram job and company activity batches. Up to 100 unsent jobs are drained per scan; the rest stay queued in SQLite.
 
 ## Setup
 
@@ -45,11 +50,11 @@ The first run sends only postings published in the last 24 hours. Later runs sen
 
 ## Source format
 
-Each entry has a company name, source type, and public board identifier where needed. Supported source values are `greenhouse`, `lever`, `ashby`, `smartrecruiters`, `amazon`, `apple`, `google`, `microsoft`, `eightfold`, `amd`, `workday`, `goldman`, `jpmorgan`, `oracle`, `himalayas`, `jobicy`, and `remoteok`.
+Each entry has a company name, source type, and public board identifier where needed. Supported source values are `greenhouse`, `lever`, `ashby`, `smartrecruiters`, `amazon`, `apple`, `google`, `microsoft`, `eightfold`, `amd`, `workday`, `goldman`, `jpmorgan`, `oracle`, `himalayas`, `jobicy`, `remoteok`, and `headcountlabs`.
 
 The source roster is intentionally editable. Public career systems change their board identifiers occasionally, so an unavailable source is logged and skipped without stopping the rest of the scan.
 
-The direct-career roster has 63 active sources. Meta, Uber, ServiceNow, Walmart, and Dell are recorded but disabled until their official portals can be queried without a session-dependent or anti-bot workaround. The three cross-company feeds may surface roles from those employers, but only when an eligible US-remote listing appears in their feeds. No free feed covers every employer or onsite opening.
+The direct-career roster has 64 active sources. Meta, Uber, ServiceNow, Walmart, and Dell are recorded but disabled until their official portals can be queried without a session-dependent or anti-bot workaround. The four cross-company feeds may surface roles from those employers. Headcount Labs' [keyless public search](https://headcountlabs.com/docs/mcp-tools/) is incremental and capped per search, so it is scanned in time windows. No free feed guarantees every employer or opening. Reddit and Blind anecdotes are not labeled as verified interview activity; the automated tags use dated live job postings.
 
 ## GitHub Actions deployment
 

@@ -7,7 +7,7 @@ from .models import Job
 
 
 ROLE_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
-    ("Software Engineer", ("software engineer", "software development engineer", "software developer", "sde")),
+    ("Software Engineer", ("software engineer", "software development engineer", "software developer", "sde", "swe")),
     ("Backend / distributed systems", ("backend", "back-end", "distributed systems", "distributed computing")),
     ("Full-stack", ("full stack", "full-stack", "frontend", "front-end", "web engineer")),
     ("ML Engineer", ("machine learning engineer", "ml engineer", "machine learning")),
@@ -16,6 +16,7 @@ ROLE_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     ("MLOps / infrastructure", ("mlops", "mle platform", "platform engineer", "infrastructure engineer")),
     ("Computer vision", ("computer vision", "perception engineer", "image processing")),
     ("NLP / LLMs", ("natural language", "nlp", "large language model", "llm", "generative ai")),
+    ("Data science / analytics", ("data scientist", "analytics engineer", "data analyst")),
 ]
 
 US_MARKERS = (
@@ -63,9 +64,53 @@ def normalized(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
+def relevant_title(title: str) -> bool:
+    """Cheap first pass for large cross-company search results."""
+    name = normalized(title)
+    if re.search(r"\b(?:intern|internship|student|apprentice|co-?op)\b", name):
+        return False
+    return any(pattern in name for _, patterns in ROLE_PATTERNS for pattern in patterns) or any(
+        word in name for word in ("devops engineer", "cloud engineer", "site reliability engineer")
+    )
+
+
+def sponsorship_status(description: str) -> str:
+    """Only explicit job-ad text can confirm or rule out sponsorship."""
+    text = normalized(description)
+    negative = (
+        r"\b(?:cannot|can't|can not|unable to|not able to)\s+(?:provide|offer|support)\s+(?:visa\s+)?sponsorship\b",
+        r"\b(?:cannot|can't|can not|don't|do not|doesn't|does not|will not)\s+(?:visa\s+)?sponsor\b",
+        r"\b(?:do|does|will|can)\s+not\s+(?:provide|offer|support|consider)?\s*(?:visa\s+)?sponsor(?:ship|ing)?\b",
+        r"\b(?:no|without)\s+(?:(?:the\s+need\s+for|current\s+or\s+future|employer|visa)\s+)*sponsorship\b",
+        r"\b(?:visa\s+)?sponsorship\s+(?:is\s+)?not\s+available\b",
+        r"\bnot\s+eligible\s+for\s+(?:visa\s+)?sponsorship\b",
+        r"\b(?:do|does|will|must)\s+not\s+require\s+(?:visa\s+|employer\s+)?sponsorship\b",
+        r"\b(?:unable|not able)\s+to\s+(?:provide\s+)?(?:visa\s+)?sponsor(?:ship)?\b",
+        r"\bwithout\s+(?:current\s+or\s+future\s+)?(?:visa\s+)?sponsorship\b",
+    )
+    if any(re.search(pattern, text) for pattern in negative):
+        return "not available"
+    positive = (
+        r"\b(?:visa|h-?1b)\s+sponsorship\s+(?:is\s+)?(?:available|provided|offered)\b",
+        r"\b(?:will|can|do)\s+(?:provide|offer|support)\s+(?:visa\s+)?sponsorship\b",
+        r"\b(?:we|company)\s+(?:will|can|do)\s+sponsor\b",
+        r"\bsponsor\s+(?:h-?1b|visas?)\b",
+        r"\beligible\s+for\s+(?:visa\s+)?sponsorship\b",
+    )
+    if any(re.search(pattern, text) for pattern in positive):
+        return "confirmed in posting"
+    return "unverified"
+
+
 def categories_for(job: Job) -> list[str]:
-    title = normalized(f"{job.title} {job.department}")
+    title = normalized(job.title)
     direct = [label for label, patterns in ROLE_PATTERNS if any(pattern in title for pattern in patterns)]
+    if "data analyst" in title and "Data science / analytics" in direct:
+        technical = normalized(job.description[:5000])
+        if not re.search(r"\bbi\b", title) and not any(
+            word in technical for word in ("sql", "python", "dbt", "data warehouse", "machine learning", "business intelligence", "tableau", "power bi")
+        ):
+            direct.remove("Data science / analytics")
     if direct:
         return direct
 
@@ -104,6 +149,8 @@ def is_us_role(job: Job) -> bool:
 
 def passes_experience(job: Job, max_required_years: float = MAX_REQUIRED_YEARS) -> bool:
     text = normalized(job.description)
+    for word, digit in {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10"}.items():
+        text = re.sub(rf"\b{word}\b(?=\s*(?:\+|years?|yrs?))", digit, text)
     number = r"\d+(?:\.\d+)?"
 
     def is_optional(match: re.Match[str]) -> bool:
@@ -148,14 +195,16 @@ def passes_experience(job: Job, max_required_years: float = MAX_REQUIRED_YEARS) 
 def passes(job: Job, max_required_years: float = MAX_REQUIRED_YEARS) -> bool:
     job.categories = categories_for(job)
     title = normalized(job.title)
-    obvious_mismatch = ("intern", "internship", "apprentice", "co op", "co-op", "staff ", "principal ", "director", "architect")
+    obvious_mismatch = ("intern", "internship", "apprentice", "co op", "co-op", "staff ", "principal ", "director", "architect", "field application")
     return bool(
         job.title
         and job.url
         and job.categories
         and not any(term in title for term in obvious_mismatch)
+        and not re.search(r"\bfae\b", title)
         and not re.search(r"\b(?:senior|manager|lead|leader|head)\b", title)
-        and not re.search(r"\b(?:engineer|developer|sde)\s*(?:iii|iv|v|[3-9])\b", title)
+        and not re.search(r"\b(?:engineer|developer|sde|swe)\s*(?:-|level\s*|l\s*)?(?:iii|iv|v|[3-9])\b", title)
         and is_us_role(job)
         and passes_experience(job, max_required_years=max_required_years)
+        and sponsorship_status(job.description) != "not available"
     )
