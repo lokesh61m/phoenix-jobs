@@ -13,13 +13,14 @@ A monitor for fresh US software, ML, AI, and data jobs. It checks direct company
 - Accepts US locations and explicit US-remote roles; rejects ambiguous worldwide/remote listings.
 - Accepts roles whose maximum stated required experience is 3.5 years or less.
 - Keeps entry-level and unstated-experience roles. Explicit no-sponsorship postings are excluded; others are labeled `confirmed in posting` or `unverified` based on the job ad.
-- Excludes senior, manager, lead, staff, principal, director, architect, and explicit engineer/developer level III+ titles.
+- Excludes senior roles and abbreviations such as `Sr.`, plus manager, lead, staff, principal, director, architect, and explicit level III/3+ titles. Company hiring notices use the same level and experience limits.
 - Adds US-eligible remote listings from Himalayas, Jobicy, and Remote OK. Headcount Labs' public search adds US onsite, hybrid, and remote employer postings from outside the configured roster, including startups. The cross-company sources are checked every 30–60 minutes; direct feeds are attempted on each scan. Listings link to the original employer posting when available and credit the discovery source.
 - Adds Cloudflare's public career feed. Greenhouse office locations are read when the top-level location is only `Hybrid`, `Distributed`, or similar.
 - When a qualifying cross-company listing links to a Greenhouse, Lever, or Ashby job, Phoenix adds that employer's board to its SQLite follow list and checks the direct board hourly. Discovered boards remain active for 30 days after a relevant discovery; three consecutive source errors suspend a board.
 - Tags matching jobs with `New company discovered`, `Hiring now`, or `Strong hiring activity` when at least three qualifying roles were posted in seven days. These are posting signals, not interview confirmations or a prediction of interview odds.
 - Sends a company hiring note once per seven days when a source finds recent US software/AI/data openings at an employer but no job passes the personal filters. One role posted in 24 hours or at least two in seven days is required. Each note links to a posting as evidence.
 - Stores first-seen state in SQLite so a role is not alerted twice, even when a URL changes. Telegram links open the job description page first.
+- Rechecks queued jobs before Telegram delivery and dismisses older queued roles that fail the current filters.
 - Sends compact Telegram job and company activity batches. Up to 100 unsent jobs are drained per scan; the rest stay queued in SQLite.
 
 ## Setup

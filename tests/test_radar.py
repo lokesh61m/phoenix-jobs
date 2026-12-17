@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -55,6 +56,7 @@ class FilteringTests(unittest.TestCase):
         self.assertFalse(passes(make_job(title="Cancer Data Analyst", description="Maintain patient cancer registry records.")))
         self.assertTrue(passes(make_job(title="Data Analyst, BI", description="Build SQL dashboards with 2 years of experience.")))
         self.assertFalse(relevant_title("Summer 2027 Software Engineering Intern"))
+        self.assertFalse(relevant_title("Sr. Software Engineer"))
         ambiguous = make_job(title="Member of Technical Staff, Robotics", description="Build robots with Python.")
         ambiguous.department = "Software Engineering"
         self.assertFalse(passes(ambiguous))
@@ -62,12 +64,19 @@ class FilteringTests(unittest.TestCase):
 
     def test_excludes_senior_and_manager_titles(self):
         self.assertFalse(passes(make_job(title="Senior Software Engineer")))
+        self.assertFalse(passes(make_job(title="Sr. Software Engineer")))
+        self.assertFalse(passes(make_job(title="Software Engineer, Staff")))
+        self.assertFalse(passes(make_job(title="Software Engineer, Principal")))
         self.assertFalse(passes(make_job(title="Software Engineering Manager")))
         self.assertFalse(passes(make_job(title="Lead Software Engineer")))
         self.assertFalse(passes(make_job(title="Software Engineer III")))
         self.assertFalse(passes(make_job(title="Software Engineer L3")))
+        self.assertFalse(passes(make_job(title="Software Engineer IC4")))
+        self.assertFalse(passes(make_job(title="Software Engineer, Level 4")))
+        self.assertFalse(passes(make_job(title="Software Engineering MTS III")))
         self.assertFalse(passes(make_job(title="SWE 3")))
         self.assertTrue(passes(make_job(title="Software Engineer II")))
+        self.assertTrue(passes(make_job(title="Software Engineer 2")))
 
     def test_accepts_up_to_three_and_a_half_years(self):
         self.assertTrue(passes(make_job(description="Requires 3.5+ years of experience.")))
@@ -77,6 +86,9 @@ class FilteringTests(unittest.TestCase):
         self.assertFalse(passes(make_job(description="Requires 4 years of experience.")))
         self.assertFalse(passes(make_job(description="Requires 3-5 years of experience.")))
         self.assertFalse(passes(make_job(description="Requires five years of experience.")))
+        self.assertFalse(passes(make_job(description="Required: 5 years of experience. Preferred: Python.")))
+        self.assertFalse(passes(make_job(description="Minimum qualifications: 5 years of experience Preferred: Python")))
+        self.assertFalse(passes(make_job(description="5 years preferred; 4 years required.")))
 
     def test_allows_higher_preferred_experience(self):
         self.assertTrue(passes(make_job(description="5+ years preferred; 3 years required.")))
@@ -348,8 +360,8 @@ class NotificationDeduplicationTests(unittest.TestCase):
 
     def test_company_hiring_signal_without_matching_job_is_sent_once(self):
         fresh = datetime.now(timezone.utc) - timedelta(days=2)
-        first = make_job(title="Senior Software Engineer", source_id="senior-1")
-        second = make_job(title="Staff Software Engineer", source_id="staff-2")
+        first = make_job(title="Software Engineer", description="Immigration sponsorship is not available.", source_id="engineer-1")
+        second = make_job(title="Backend Engineer", description="Immigration sponsorship is not available.", source_id="engineer-2")
         first.published_at = second.published_at = fresh
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"DB_PATH": os.path.join(directory, "jobs.sqlite3"), "TELEGRAM_BOT_TOKEN": "test-token"}), patch.object(
             app, "load_companies", return_value=[{"company": "Example", "type": "test"}]
@@ -360,6 +372,44 @@ class NotificationDeduplicationTests(unittest.TestCase):
             app.scan()
         self.assertEqual(send_company.call_count, 1)
         send_jobs.assert_not_called()
+
+    def test_senior_only_openings_do_not_generate_company_alerts(self):
+        fresh = datetime.now(timezone.utc)
+        senior = make_job(title="Sr. Software Engineer", source_id="senior-1")
+        experienced = make_job(title="Software Engineer", description="Requires 5 years of experience.", source_id="senior-2")
+        senior.published_at = experienced.published_at = fresh
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"DB_PATH": os.path.join(directory, "jobs.sqlite3"), "TELEGRAM_BOT_TOKEN": "test-token"}), patch.object(
+            app, "load_companies", return_value=[{"company": "Example", "type": "test"}]
+        ), patch.object(app, "fetch_source", return_value=[senior, experienced]), patch.object(app, "send_company_activity") as send_company, patch.object(app, "send_jobs") as send_jobs:
+            app.scan()
+        send_company.assert_not_called()
+        send_jobs.assert_not_called()
+
+    def test_previous_queued_senior_job_is_dismissed_before_notification(self):
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, "jobs.sqlite3")
+            store = Store(database)
+            queued, _ = store.upsert(make_job(title="Sr. Software Engineer"))
+            with patch.dict(os.environ, {"DB_PATH": database, "TELEGRAM_BOT_TOKEN": "test-token"}), patch.object(
+                app, "load_companies", return_value=[]
+            ), patch.object(app, "send_jobs") as send_jobs:
+                app.scan()
+            self.assertEqual(store.pending_jobs(now - timedelta(days=1)), [])
+            row = store.connection.execute("SELECT last_sent_at, dismissed_at FROM jobs WHERE fingerprint = ?", (queued.fingerprint,)).fetchone()
+            self.assertIsNone(row["last_sent_at"])
+            self.assertIsNotNone(row["dismissed_at"])
+        send_jobs.assert_not_called()
+
+    def test_existing_database_gets_dismissed_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, "jobs.sqlite3")
+            legacy = sqlite3.connect(database)
+            legacy.execute("CREATE TABLE jobs (fingerprint TEXT PRIMARY KEY, source_type TEXT NOT NULL, source_id TEXT NOT NULL, company TEXT NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL, url TEXT NOT NULL, apply_url TEXT NOT NULL, published_at TEXT, updated_at TEXT, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, last_sent_at TEXT, description TEXT NOT NULL, categories TEXT NOT NULL)")
+            legacy.close()
+            store = Store(database)
+            self.assertIn("dismissed_at", {row["name"] for row in store.connection.execute("PRAGMA table_info(jobs)")})
+            store.connection.close()
 
     def test_cross_company_feed_is_paced_across_runs(self):
         now = datetime.now(timezone.utc)

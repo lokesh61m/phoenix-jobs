@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import companies_path, db_path, env_int, setup_environment
-from .filtering import categories_for, is_us_role, passes
+from .filtering import categories_for, is_us_role, passes, passes_experience, target_level_title
 from .models import Job
 from .sources import fetch_source, official_board_from_url
 from .storage import AGGREGATE_SOURCES, Store, compact
@@ -68,7 +68,7 @@ def scan(dry_run: bool = False) -> int:
                     store.record_discovered_error(entry)
                 continue
             for job in fetched:
-                if job.effective_date and job.effective_date >= week_ago and not any(word in job.title.lower() for word in ("intern", "apprentice", "co-op", "co op", "student")) and categories_for(job) and is_us_role(job):
+                if job.effective_date and job.effective_date >= week_ago and not any(word in job.title.lower() for word in ("intern", "apprentice", "co-op", "co op", "student")) and target_level_title(job.title) and categories_for(job) and is_us_role(job) and passes_experience(job):
                     activity.setdefault(compact(job.company), {})[f"{job.source_type}:{job.source_id}"] = job
                 if not is_fresh(job, cutoff):
                     continue
@@ -81,7 +81,12 @@ def scan(dry_run: bool = False) -> int:
 
     # Pending jobs remain in SQLite when Telegram is unavailable or one busy
     # scan finds more than a safe single-batch limit. Drain them on later runs.
-    new_jobs = store.pending_jobs(cutoff, limit=100)
+    accepted, rejected = [], []
+    for job in store.pending_jobs(cutoff, limit=10000):
+        (accepted if passes(job) else rejected).append(job)
+    if rejected:
+        store.dismiss_pending(rejected, now)
+    new_jobs = accepted[:100]
     for job in new_jobs:
         total, recent, first_seen = store.company_stats(job.company, week_ago)
         if recent >= 3:

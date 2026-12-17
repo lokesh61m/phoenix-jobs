@@ -49,12 +49,11 @@ NON_US_MARKERS = (
 
 
 MAX_REQUIRED_YEARS = 3.5
-OPTIONAL_EXPERIENCE_MARKERS = ("preferred", "nice to have", "bonus", "plus")
 OPTIONAL_SECTION_MARKERS = re.compile(
-    r"\b(?:preferred|desired|nice to have|bonus)\s+(?:qualifications?|requirements?|experience|skills?)?\b"
+    r"\b(?:preferred|desired|nice to have|bonus)(?:\s+(?:qualifications?|requirements?|experience|skills?))?\s*:|\b(?:preferred|desired|nice to have|bonus)\s+(?:qualifications?|requirements?|experience|skills?)\b"
 )
 REQUIRED_SECTION_MARKERS = re.compile(
-    r"\b(?:required|basic|minimum)\s+(?:qualifications?|requirements?|experience|skills?)\b"
+    r"\b(?:required|basic|minimum)(?:\s+(?:qualifications?|requirements?|experience|skills?))?\s*:|\b(?:required|basic|minimum)\s+(?:qualifications?|requirements?|experience|skills?)\b"
 )
 
 
@@ -69,9 +68,27 @@ def relevant_title(title: str) -> bool:
     name = normalized(title)
     if re.search(r"\b(?:intern|internship|student|apprentice|co-?op)\b", name):
         return False
+    if not target_level_title(name):
+        return False
     return any(pattern in name for _, patterns in ROLE_PATTERNS for pattern in patterns) or any(
         word in name for word in ("devops engineer", "cloud engineer", "site reliability engineer")
     )
+
+
+def target_level_title(title: str) -> bool:
+    """Keep entry and mid level roles, including level I and II titles."""
+    name = normalized(title)
+    if re.search(r"\b(?:senior|sr|snr|staff|principal|lead|leader|manager|director|head|architect|distinguished|fellow|chief|expert)\b", name):
+        return False
+    if re.search(r"\b(?:level\s*)?(?:iii|iv|v|vi|vii|viii|ix|[3-9])\b", name):
+        # A bare number can be a technology/version or a team name. Only
+        # reject level numbers attached to an engineering title or preceded
+        # by an explicit level label.
+        if re.search(r"\b(?:level|l|ic|sde|swe|mts|engineer|developer|scientist)\s*[-:/ ]*\s*(?:iii|iv|v|vi|vii|viii|ix|[3-9])\b", name):
+            return False
+    if re.search(r"\b(?:l|ic|e|sde|swe|mts)[3-9]\b", name):
+        return False
+    return True
 
 
 def sponsorship_status(description: str) -> str:
@@ -165,10 +182,16 @@ def passes_experience(job: Job, max_required_years: float = MAX_REQUIRED_YEARS) 
         if last_optional and (not last_required or last_optional[-1].start() > last_required[-1].start()):
             return True
 
-        start = max(0, match.start() - 240)
-        end = min(len(text), match.end() + 240)
-        context = text[start:end]
-        return any(marker in context for marker in OPTIONAL_EXPERIENCE_MARKERS)
+        # Inline qualifiers must belong to this exact years phrase. A broad
+        # surrounding window can borrow "preferred" from the next section
+        # and let a required senior-level minimum through.
+        before = text[max(0, match.start() - 80):match.start()]
+        after = text[match.end():match.end() + 80]
+        before = re.split(r"[;.!?]", before)[-1]
+        after = re.split(r"[;.!?]", after)[0]
+        if re.search(r"\b(?:preferred|desired|bonus|nice to have)\s+(?:\w+\s+){0,3}$", before):
+            return True
+        return bool(re.match(r"\s*(?:of\s+(?:relevant\s+)?experience\s*)?(?:is\s+)?(?:preferred|desired|a\s+bonus|nice\s+to\s+have)\b(?!\s*(?::|qualifications?|requirements?|skills?))", after))
 
     # For ranges, use the upper bound: a posting asking for 3-5 years can
     # require more than the user's 3.5-year ceiling.
@@ -203,8 +226,7 @@ def passes(job: Job, max_required_years: float = MAX_REQUIRED_YEARS) -> bool:
         and job.categories
         and not any(term in title for term in obvious_mismatch)
         and not re.search(r"\bfae\b", title)
-        and not re.search(r"\b(?:senior|manager|lead|leader|head)\b", title)
-        and not re.search(r"\b(?:engineer|developer|sde|swe)\s*(?:-|level\s*|l\s*)?(?:iii|iv|v|[3-9])\b", title)
+        and target_level_title(title)
         and is_us_role(job)
         and passes_experience(job, max_required_years=max_required_years)
         and sponsorship_status(job.description) != "not available"

@@ -57,11 +57,14 @@ class Store:
                 first_seen_at TEXT NOT NULL,
                 last_seen_at TEXT NOT NULL,
                 last_sent_at TEXT,
+                dismissed_at TEXT,
                 description TEXT NOT NULL,
                 categories TEXT NOT NULL
             )
             """
         )
+        if "dismissed_at" not in {row["name"] for row in self.connection.execute("PRAGMA table_info(jobs)")}:
+            self.connection.execute("ALTER TABLE jobs ADD COLUMN dismissed_at TEXT")
         self.connection.execute("CREATE INDEX IF NOT EXISTS jobs_lookup ON jobs(company, title, location)")
         self.connection.execute("CREATE INDEX IF NOT EXISTS jobs_source_lookup ON jobs(company, source_type, source_id)")
         self.connection.execute(
@@ -165,7 +168,7 @@ class Store:
 
     def pending_jobs(self, cutoff: datetime, limit: int = 100) -> list[Job]:
         rows = self.connection.execute(
-            "SELECT * FROM jobs WHERE last_sent_at IS NULL AND COALESCE(published_at, updated_at, first_seen_at) >= ? ORDER BY first_seen_at LIMIT ?",
+            "SELECT * FROM jobs WHERE last_sent_at IS NULL AND dismissed_at IS NULL AND COALESCE(published_at, updated_at, first_seen_at) >= ? ORDER BY first_seen_at LIMIT ?",
             (iso(cutoff), limit),
         ).fetchall()
         return [
@@ -179,6 +182,14 @@ class Store:
             )
             for row in rows
         ]
+
+    def dismiss_pending(self, jobs: list[Job], at: datetime) -> None:
+        for job in jobs:
+            self.connection.execute(
+                "UPDATE jobs SET dismissed_at = ? WHERE fingerprint = ? AND last_sent_at IS NULL",
+                (iso(at), job.fingerprint),
+            )
+        self.connection.commit()
 
     def company_stats(self, company: str, cutoff: datetime) -> tuple[int, int, datetime | None]:
         row = self.connection.execute(
@@ -237,7 +248,7 @@ class Store:
         if current:
             if job.source_type in AGGREGATE_SOURCES and current["source_type"] not in AGGREGATE_SOURCES:
                 self.connection.execute(
-                    "UPDATE jobs SET last_seen_at = ? WHERE fingerprint = ?", (iso(job.last_seen_at), current["fingerprint"])
+                    "UPDATE jobs SET last_seen_at = ?, dismissed_at = NULL WHERE fingerprint = ?", (iso(job.last_seen_at), current["fingerprint"])
                 )
                 self.connection.commit()
                 job.fingerprint = current["fingerprint"]
@@ -251,7 +262,7 @@ class Store:
                 """
                 UPDATE jobs SET source_type = ?, source_id = ?, company = ?, title = ?, location = ?,
                     url = ?, apply_url = ?, published_at = ?, last_seen_at = ?, updated_at = ?,
-                    description = ?, categories = ? WHERE fingerprint = ?
+                    description = ?, categories = ?, dismissed_at = NULL WHERE fingerprint = ?
                 """,
                 (
                     job.source_type, job.source_id, job.company, job.title, job.location,
@@ -286,7 +297,7 @@ class Store:
             if same_url or same_posting_day or similar_body:
                 if job.source_type in AGGREGATE_SOURCES and candidate["source_type"] not in AGGREGATE_SOURCES:
                     self.connection.execute(
-                        "UPDATE jobs SET last_seen_at = ? WHERE fingerprint = ?", (iso(job.last_seen_at), candidate["fingerprint"])
+                        "UPDATE jobs SET last_seen_at = ?, dismissed_at = NULL WHERE fingerprint = ?", (iso(job.last_seen_at), candidate["fingerprint"])
                     )
                     self.connection.commit()
                     job.fingerprint = candidate["fingerprint"]
@@ -301,7 +312,7 @@ class Store:
                 self.connection.execute(
                     """
                     UPDATE jobs SET source_type = ?, source_id = ?, url = ?, apply_url = ?,
-                        published_at = ?, last_seen_at = ?, updated_at = ?, description = ?, categories = ?
+                        published_at = ?, last_seen_at = ?, updated_at = ?, description = ?, categories = ?, dismissed_at = NULL
                     WHERE fingerprint = ?
                     """,
                     (
