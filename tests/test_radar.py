@@ -441,6 +441,14 @@ class NotificationDeduplicationTests(unittest.TestCase):
             self.assertFalse(store.source_due("himalayas:Himalayas", now + timedelta(minutes=65), 60))
             self.assertTrue(store.source_due("himalayas:Himalayas", now + timedelta(minutes=120), 60))
 
+    def test_failed_direct_feed_waits_before_retry(self):
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(os.path.join(directory, "jobs.sqlite3"))
+            store.mark_source_failed("amd:AMD", now)
+            self.assertFalse(store.source_due("amd:AMD", now + timedelta(minutes=5), 0))
+            self.assertTrue(store.source_due("amd:AMD", now + timedelta(minutes=30), 0))
+
     def test_career_link_wins_over_aggregator_duplicate(self):
         posted = datetime.now(timezone.utc)
         direct = make_job(source_id="direct", description="Build backend services.")

@@ -154,13 +154,13 @@ class Store:
         return parse_iso(row["fetched_at"]) if row else None
 
     def source_due(self, source_key: str, now: datetime, interval_minutes: int) -> bool:
-        if interval_minutes <= 0:
-            return True
         failed = self.connection.execute(
             "SELECT failed_at FROM source_failures WHERE source_key = ?", (source_key,)
         ).fetchone()
-        if failed and (now - (parse_iso(failed["failed_at"]) or now)).total_seconds() < interval_minutes * 60:
+        if failed and (now - (parse_iso(failed["failed_at"]) or now)).total_seconds() < max(30, interval_minutes) * 60:
             return False
+        if interval_minutes <= 0:
+            return True
         last = self.last_source_fetch(source_key)
         return last is None or (now - last).total_seconds() >= interval_minutes * 60
 
