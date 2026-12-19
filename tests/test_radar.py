@@ -19,6 +19,7 @@ from job_radar.sources import (
     himalayas,
     jpmorgan,
     jobicy,
+    microsoft,
     official_board_from_url,
     parse_date,
     remoteok,
@@ -157,6 +158,21 @@ class SourceUrlTests(unittest.TestCase):
         self.assertEqual(search_page_count(payload, configured_pages=3), 48)
         self.assertEqual(search_page_count(payload, configured_pages=3, maximum_pages=20), 20)
         self.assertEqual(search_page_count(payload, configured_pages=2, page_size=20), 24)
+
+    def test_microsoft_stops_after_old_date_sorted_page(self):
+        recent = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+        pages = [
+            {"data": {"count": 100, "positions": [{"id": "fresh", "name": "Software Engineer II", "postedTs": recent, "locations": ["United States"], "positionUrl": "/job/fresh"}]}},
+            {"data": {"count": 100, "positions": [{"id": "old", "name": "Software Engineer II", "postedTs": old, "locations": ["United States"], "positionUrl": "/job/old"}]}},
+        ]
+        with patch("job_radar.sources.get_page_json", side_effect=pages) as search, patch(
+            "job_radar.sources.get_json", return_value={"data": {"jobDescription": "Build software."}}
+        ) as detail:
+            jobs = microsoft("Microsoft", ["software engineer"], pages=3)
+        self.assertEqual(search.call_count, 2)
+        self.assertEqual(detail.call_count, 1)
+        self.assertEqual(len(jobs), 2)
 
     def test_parse_date_handles_yesterday(self):
         self.assertIsNotNone(parse_date("Posted Yesterday"))

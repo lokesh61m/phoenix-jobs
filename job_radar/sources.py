@@ -387,7 +387,7 @@ def amazon(company: str, queries: list[str]) -> list[Job]:
 def apple(company: str, queries: list[str], pages: int = 3) -> list[Job]:
     jobs: list[Job] = []
     seen: set[str] = set()
-    detail_cutoff = datetime.now(timezone.utc) - timedelta(hours=96)
+    detail_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     for query in queries:
         page = 0
         total_pages = max(1, pages)
@@ -427,6 +427,7 @@ def apple(company: str, queries: list[str], pages: int = 3) -> list[Job]:
                 detail = item
                 if (
                     re.search(r"engineer|developer|software|backend|frontend|machine learning|\bml\b|\bai\b|data|platform|devops|infrastructure|computer vision|nlp|llm", str(item.get("postingTitle", "")), re.I)
+                    and target_level_title(str(item.get("postingTitle", "")))
                     and (posted is None or posted >= detail_cutoff)
                 ):
                     try:
@@ -515,7 +516,7 @@ def google(company: str, queries: list[str], pages: int = 2) -> list[Job]:
 def microsoft(company: str, queries: list[str], pages: int = 3) -> list[Job]:
     jobs: list[Job] = []
     seen: set[str] = set()
-    detail_cutoff = datetime.now(timezone.utc) - timedelta(hours=96)
+    detail_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     for query in queries:
         page = 0
         total_pages = max(1, pages)
@@ -539,17 +540,19 @@ def microsoft(company: str, queries: list[str], pages: int = 3) -> list[Job]:
             positions = data.get("positions") or []
             if not positions:
                 break
+            posting_dates: list[datetime | None] = []
             for item in positions:
                 source_id = str(item.get("id") or item.get("atsJobId") or "")
                 if not source_id or source_id in seen:
                     continue
                 seen.add(source_id)
                 posted = parse_date(item.get("postedTs"))
+                posting_dates.append(posted)
                 detail = item
                 # Search results carry a reliable timestamp. Avoid hundreds
                 # of detail requests for stale listings; those are discarded
                 # by the freshness filter anyway.
-                if posted is None or posted >= detail_cutoff:
+                if (posted is None or posted >= detail_cutoff) and (not item.get("name") or target_level_title(str(item["name"]))):
                     try:
                         detail = get_json(
                             "https://apply.careers.microsoft.com/api/pcsx/position_details?" + urllib.parse.urlencode(
@@ -578,6 +581,8 @@ def microsoft(company: str, queries: list[str], pages: int = 3) -> list[Job]:
                     )
                 )
             page += 1
+            if page > 1 and posting_dates and all(date is not None and date < detail_cutoff for date in posting_dates):
+                break
     return jobs
 
 
@@ -585,7 +590,7 @@ def eightfold(company: str, host: str, domain: str, queries: list[str], pages: i
     """Read an Eightfold-powered company board through its public search API."""
     jobs: list[Job] = []
     seen: set[str] = set()
-    detail_cutoff = datetime.now(timezone.utc) - timedelta(hours=96)
+    detail_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     for query in queries:
         page = 0
         total_pages = max(1, pages)
@@ -610,14 +615,16 @@ def eightfold(company: str, host: str, domain: str, queries: list[str], pages: i
             positions = ((payload.get("data") or {}).get("positions") or []) if isinstance(payload, dict) else []
             if not positions:
                 break
+            posting_dates: list[datetime | None] = []
             for item in positions:
                 source_id = str(item.get("id") or item.get("atsJobId") or "")
                 if not source_id or source_id in seen:
                     continue
                 seen.add(source_id)
                 posted = parse_date(item.get("postedTs"))
+                posting_dates.append(posted)
                 detail = item
-                if posted is None or posted >= detail_cutoff:
+                if (posted is None or posted >= detail_cutoff) and (not item.get("name") or target_level_title(str(item["name"]))):
                     try:
                         detail = (
                             get_json(
@@ -651,6 +658,8 @@ def eightfold(company: str, host: str, domain: str, queries: list[str], pages: i
                     )
                 )
             page += 1
+            if page > 1 and posting_dates and all(date is not None and date < detail_cutoff for date in posting_dates):
+                break
     return jobs
 
 
