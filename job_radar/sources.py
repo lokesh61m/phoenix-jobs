@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Any
 
+from .filtering import target_level_title
 from .models import Job
 
 
@@ -728,7 +729,7 @@ def workday_job_url(host: str, site: str, external_path: str) -> str:
 def workday(company: str, tenant: str, host: str, site: str, queries: list[str], pages: int = 5) -> list[Job]:
     jobs: list[Job] = []
     seen: set[str] = set()
-    detail_cutoff = datetime.now(timezone.utc) - timedelta(hours=96)
+    detail_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     base = f"https://{host}/wday/cxs/{tenant}/{site}"
     for query in queries:
         page = 0
@@ -766,6 +767,7 @@ def workday(company: str, tenant: str, host: str, site: str, queries: list[str],
                 detail = item
                 if (
                     re.search(r"engineer|developer|software|backend|frontend|full.?stack|machine learning|\bml\b|\bai\b|data|platform|devops|infrastructure|computer vision|nlp|llm", title, re.I)
+                    and target_level_title(title)
                     and (posted is None or posted >= detail_cutoff)
                 ):
                     try:

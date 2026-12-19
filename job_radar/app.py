@@ -55,9 +55,12 @@ def scan(dry_run: bool = False) -> int:
     skipped = len(entries) - len(due_entries)
     workers = max(1, min(16, env_int("FETCH_WORKERS", 12)))
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = {executor.submit(fetch_source, entry): entry for entry in due_entries}
+        futures = {executor.submit(fetch_source, entry): (entry, time.monotonic()) for entry in due_entries}
         for future in as_completed(futures):
-            entry = futures[future]
+            entry, started_at = futures[future]
+            elapsed = time.monotonic() - started_at
+            if elapsed >= 60:
+                print(f"[source timing] {entry['company']} ({entry['type']}): {elapsed:.0f}s")
             try:
                 fetched = future.result()
                 source_count += 1

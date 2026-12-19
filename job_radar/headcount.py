@@ -13,7 +13,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .filtering import relevant_title
+from .filtering import relevant_title, target_level_title
 from .models import Job
 from .sources import SSL_CONTEXT, SourceError, parse_date
 
@@ -34,8 +34,10 @@ def rfc3339(value: datetime) -> str:
 def mcp_request(method: str, params: dict[str, Any], session: str = "") -> tuple[dict[str, Any], str]:
     global _last_request_at
     elapsed = time.monotonic() - _last_request_at
-    if _last_request_at and elapsed < 1.0:
-        time.sleep(1.0 - elapsed)
+    # Public MCP conversations allow 20 tool calls per minute. Keep a small
+    # margin so a busy discovery window does not abort after the first page.
+    if _last_request_at and elapsed < 3.1:
+        time.sleep(3.1 - elapsed)
     _last_request_at = time.monotonic()
     headers = {
         "Accept": "application/json, text/event-stream",
@@ -125,7 +127,7 @@ def fetch_headcount(since: datetime | None = None, now: datetime | None = None) 
         for row in search_window(session, query, start, now, now - timedelta(hours=24)):
             title = str((row.get("job_ad") or {}).get("title") or "")
             job_id = str(row.get("job_id") or "")
-            if job_id and relevant_title(title):
+            if job_id and relevant_title(title) and target_level_title(title):
                 previews[job_id] = row
 
     jobs: list[Job] = []
