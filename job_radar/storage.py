@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 
 from .models import Job
+from .sponsorship import SponsorHistory
 
 
 AGGREGATE_SOURCES = {"himalayas", "jobicy", "remoteok", "headcountlabs"}
@@ -77,6 +78,12 @@ class Store:
             "CREATE TABLE IF NOT EXISTS company_alerts (company_key TEXT PRIMARY KEY, alerted_at TEXT NOT NULL)"
         )
         self.connection.execute(
+            """CREATE TABLE IF NOT EXISTS sponsor_history (
+                company_key TEXT PRIMARY KEY, checked_at TEXT NOT NULL,
+                employer TEXT, year INTEGER, filings INTEGER, url TEXT
+            )"""
+        )
+        self.connection.execute(
             """CREATE TABLE IF NOT EXISTS discovered_sources (
                 source_type TEXT NOT NULL,
                 board TEXT NOT NULL,
@@ -86,6 +93,30 @@ class Store:
                 errors INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (source_type, board)
             )"""
+        )
+        self.connection.commit()
+
+    def cached_sponsor_history(self, company: str, cutoff: datetime) -> tuple[bool, SponsorHistory | None]:
+        row = self.connection.execute(
+            "SELECT * FROM sponsor_history WHERE company_key = ? AND checked_at >= ?",
+            (compact(company), iso(cutoff)),
+        ).fetchone()
+        if row is None:
+            return False, None
+        if row["year"] is None:
+            return True, None
+        return True, SponsorHistory(row["employer"], row["year"], row["filings"], row["url"])
+
+    def save_sponsor_history(self, company: str, history: SponsorHistory | None, now: datetime) -> None:
+        self.connection.execute(
+            """INSERT INTO sponsor_history(company_key, checked_at, employer, year, filings, url)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(company_key) DO UPDATE SET checked_at = excluded.checked_at,
+            employer = excluded.employer, year = excluded.year,
+            filings = excluded.filings, url = excluded.url""",
+            (compact(company), iso(now), history.employer if history else None,
+             history.year if history else None, history.filings if history else None,
+             history.url if history else None),
         )
         self.connection.commit()
 
@@ -193,7 +224,7 @@ class Store:
 
     def company_stats(self, company: str, cutoff: datetime) -> tuple[int, int, datetime | None]:
         row = self.connection.execute(
-            "SELECT COUNT(*) AS total, SUM(CASE WHEN published_at >= ? THEN 1 ELSE 0 END) AS recent, MIN(first_seen_at) AS first_seen FROM jobs WHERE LOWER(company) = LOWER(?)",
+            "SELECT COUNT(*) AS total, SUM(CASE WHEN published_at >= ? THEN 1 ELSE 0 END) AS recent, MIN(first_seen_at) AS first_seen FROM jobs WHERE LOWER(company) = LOWER(?) AND dismissed_at IS NULL",
             (iso(cutoff), company),
         ).fetchone()
         return int(row["total"] or 0), int(row["recent"] or 0), parse_iso(row["first_seen"])

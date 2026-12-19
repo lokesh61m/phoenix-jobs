@@ -80,17 +80,18 @@ def format_job(job: Job) -> str:
     aggregator = job.source_type in {"himalayas", "jobicy", "remoteok", "headcountlabs"}
     target_url = job.url
     link_label = "View job"
-    sponsor = sponsorship_status(job.description)
+    sponsor = job.sponsorship_signal or sponsorship_status(job.description)
+    evidence = f' · <a href="{html.escape(job.sponsorship_url, quote=True)}">Evidence</a>' if job.sponsorship_url and job.sponsorship_url != job.url else ""
     signal = f"\n{html.escape(job.hiring_signal)}" if job.hiring_signal else ""
     message = (
         f"<b>{html.escape(job.title)}</b> — {html.escape(job.company)}\n"
         f"{location} · {html.escape(categories)} · posted {published}\n"
-        f"Sponsorship: {html.escape(sponsor)}{signal}\n"
+        f"Sponsorship: {html.escape(sponsor)}{evidence}{signal}\n"
         f"<a href=\"{html.escape(target_url, quote=True)}\">{link_label}</a>"
     )
     if aggregator:
         source_label = {"himalayas": "Himalayas", "jobicy": "Jobicy", "remoteok": "Remote OK", "headcountlabs": "Headcount Labs"}[job.source_type]
-        source_url = "https://headcountlabs.com/" if job.source_type == "headcountlabs" else job.url
+        source_url = {"himalayas": "https://himalayas.app/", "jobicy": "https://jobicy.com/", "remoteok": "https://remoteok.com/", "headcountlabs": "https://headcountlabs.com/"}[job.source_type]
         message += f" · Source: <a href=\"{html.escape(source_url, quote=True)}\">{html.escape(source_label)}</a>"
     return message
 
@@ -125,9 +126,12 @@ def send_company_activity(token: str, chat_ids: list[str], jobs: list[Job]) -> N
     current = "<b>US companies hiring in software/AI/data</b> · no matching job found in this scan\n\n"
     for job in jobs:
         posted = job.published_at.strftime("%Y-%m-%d") if job.published_at else "date not provided"
+        evidence = (f'<a href="{html.escape(job.sponsorship_url, quote=True)}">Sponsorship evidence</a> · '
+                    if job.sponsorship_url and job.sponsorship_url != job.url else "")
         block = (
             f"<b>{html.escape(job.company)}</b> · recent {html.escape(job.title)} opening\n"
-            f"{html.escape(job.location)} · posted {posted} · sponsorship: {html.escape(sponsorship_status(job.description))}\n"
+            f"{html.escape(job.location)} · posted {posted} · sponsorship: {html.escape(job.sponsorship_signal or sponsorship_status(job.description))}\n"
+            f"{evidence}"
             f"<a href=\"{html.escape(job.url, quote=True)}\">View hiring evidence</a>\n\n"
         )
         if len(current) + len(block) > 3800:

@@ -8,7 +8,9 @@ from unittest.mock import patch
 from job_radar import app
 from job_radar.filtering import passes, relevant_title, sponsorship_status
 from job_radar.headcount import fetch_headcount
+from job_radar.links import employer_page
 from job_radar.models import Job
+from job_radar.sponsorship import SponsorHistory, parse_history_page, same_employer
 from job_radar.sources import (
     amd,
     ashby,
@@ -358,7 +360,7 @@ class NotificationDeduplicationTests(unittest.TestCase):
                 store.record_discovered_error(board)
             self.assertEqual(store.discovered_entries(now - timedelta(days=30)), [])
 
-    def test_company_hiring_signal_without_matching_job_is_sent_once(self):
+    def test_explicit_no_sponsorship_does_not_generate_company_alert(self):
         fresh = datetime.now(timezone.utc) - timedelta(days=2)
         first = make_job(title="Software Engineer", description="Immigration sponsorship is not available.", source_id="engineer-1")
         second = make_job(title="Backend Engineer", description="Immigration sponsorship is not available.", source_id="engineer-2")
@@ -370,7 +372,7 @@ class NotificationDeduplicationTests(unittest.TestCase):
         ), patch.object(app, "send_company_activity") as send_company, patch.object(app, "send_jobs") as send_jobs:
             app.scan()
             app.scan()
-        self.assertEqual(send_company.call_count, 1)
+        send_company.assert_not_called()
         send_jobs.assert_not_called()
 
     def test_senior_only_openings_do_not_generate_company_alerts(self):
@@ -446,8 +448,8 @@ class NotificationDeduplicationTests(unittest.TestCase):
             self.assertIsNotNone(merged.last_sent_at)
 
     def test_same_posting_from_two_requisition_ids_is_sent_once(self):
-        first = make_job(source_id="req-1")
-        second = make_job(source_id="req-2")
+        first = make_job(source_id="req-1", description="Build backend services. Visa sponsorship is available.")
+        second = make_job(source_id="req-2", description="Build backend services. Visa sponsorship is available.")
 
         with tempfile.TemporaryDirectory() as directory:
             database = os.path.join(directory, "jobs.sqlite3")
@@ -469,6 +471,77 @@ class NotificationDeduplicationTests(unittest.TestCase):
             updated, is_new = store.upsert(second)
             self.assertFalse(is_new)
             self.assertIsNotNone(updated.last_sent_at)
+
+
+class SponsorshipAndLinkTests(unittest.TestCase):
+    def test_history_parser_requires_the_same_employer(self):
+        page = '''<h2>Employers (2)</h2><ul>
+          <li><a href="index.php?em=CLOUDFLARE+INC&year=2025">CLOUDFLARE INC <span class="badge">122</span></a></li>
+          <li><a href="index.php?em=CLOUDFLARE+PARTNERS&year=2025">CLOUDFLARE PARTNERS <span class="badge">2</span></a></li>
+        </ul>'''
+        history = parse_history_page(page, "Cloudflare", 2025)
+        self.assertEqual(history.employer, "CLOUDFLARE INC")
+        self.assertEqual(history.filings, 122)
+        self.assertFalse(same_employer("Meta", "Metaverse Corporation"))
+
+    def test_silent_posting_needs_positive_company_history(self):
+        job = make_job()
+        history = SponsorHistory("EXAMPLE INC", 2025, 12, "https://h1bdata.info/index.php?em=EXAMPLE+INC&year=2025")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"DB_PATH": os.path.join(directory, "jobs.sqlite3")}), patch.object(
+            app, "load_companies", return_value=[{"company": "Example", "type": "test"}]
+        ), patch.object(app, "fetch_source", return_value=[job]), patch.object(app, "fetch_history", return_value=history) as lookup:
+            self.assertEqual(app.scan(dry_run=True), 1)
+            self.assertEqual(app.scan(dry_run=True), 1)  # Pending; history is cached.
+            lookup.assert_called_once_with("Example")
+
+    def test_no_history_omits_silent_posting(self):
+        job = make_job()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"DB_PATH": os.path.join(directory, "jobs.sqlite3")}), patch.object(
+            app, "load_companies", return_value=[{"company": "Example", "type": "test"}]
+        ), patch.object(app, "fetch_source", return_value=[job]), patch.object(app, "fetch_history", return_value=None):
+            self.assertEqual(app.scan(dry_run=True), 0)
+
+    def test_posting_no_sponsorship_overrides_history(self):
+        job = make_job(description="We cannot provide visa sponsorship for this role.")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"DB_PATH": os.path.join(directory, "jobs.sqlite3")}), patch.object(
+            app, "load_companies", return_value=[{"company": "Example", "type": "test"}]
+        ), patch.object(app, "fetch_source", return_value=[job]), patch.object(app, "fetch_history") as lookup:
+            self.assertEqual(app.scan(dry_run=True), 0)
+            lookup.assert_not_called()
+
+    def test_aggregator_uses_employer_page_and_omits_source_only(self):
+        job = make_job(description="Visa sponsorship is available.")
+        job.source_type = "himalayas"
+        job.url = "https://himalayas.app/companies/example/jobs/1"
+        job.apply_url = "https://jobs.ashbyhq.com/example/abc/application"
+        self.assertEqual(employer_page(job), "https://jobs.ashbyhq.com/example/abc")
+        job.apply_url = job.url
+        self.assertIsNone(employer_page(job))
+
+    def test_scan_sends_only_aggregator_job_with_employer_link(self):
+        linked = make_job(source_id="linked", description="Visa sponsorship is available.")
+        linked.source_type = "himalayas"
+        linked.url = "https://himalayas.app/companies/example/jobs/linked"
+        linked.apply_url = "https://jobs.ashbyhq.com/example/linked/application"
+        unlinked = make_job(source_id="unlinked", description="Visa sponsorship is available.")
+        unlinked.source_type = "jobicy"
+        unlinked.url = unlinked.apply_url = "https://jobicy.com/jobs/unlinked"
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"DB_PATH": os.path.join(directory, "jobs.sqlite3")}), patch.object(
+            app, "load_companies", return_value=[{"company": "Cross-company", "type": "test"}]
+        ), patch.object(app, "fetch_source", return_value=[linked, unlinked]):
+            self.assertEqual(app.scan(dry_run=True), 1)
+            stored = Store(os.path.join(directory, "jobs.sqlite3")).pending_jobs(datetime.now(timezone.utc) - timedelta(days=1))
+            self.assertEqual(len(stored), 1)
+            self.assertEqual(stored[0].url, "https://jobs.ashbyhq.com/example/linked")
+
+    def test_telegram_message_contains_employer_and_sponsor_evidence_links(self):
+        job = make_job()
+        job.sponsorship_signal = "Employer history: 12 H-1B filings in 2025 · this role unconfirmed"
+        job.sponsorship_url = "https://h1bdata.info/index.php?em=EXAMPLE+INC&year=2025"
+        rendered = format_job(job)
+        self.assertIn('href="https://example.com/jobs/1"', rendered)
+        self.assertIn("this role unconfirmed", rendered)
+        self.assertIn("h1bdata.info", rendered)
 
     def test_same_posting_day_and_location_is_not_new(self):
         posted = datetime(2026, 10, 10, tzinfo=timezone.utc)

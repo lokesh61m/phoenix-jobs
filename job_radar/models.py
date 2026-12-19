@@ -28,6 +28,8 @@ class Job:
     fingerprint: str = ""
     categories: list[str] = field(default_factory=list)
     hiring_signal: str = ""
+    sponsorship_signal: str = ""
+    sponsorship_url: str = ""
 
     @property
     def effective_date(self) -> datetime | None:
